@@ -2,6 +2,24 @@ import Foundation
 import CoreGraphics
 import AppKit
 
+let version = "0.3.0"
+let usageText = """
+usage: solo on [display] [--dry-run]
+       solo off [display] [--dry-run]
+       solo toggle [display] [--dry-run]
+       solo status [--json]
+       solo --help
+       solo --version
+  on       solo mode on: disconnect all external displays, or only the selected one
+  off      solo mode off: reconnect all external displays, or only the selected one
+  toggle   on if an external display is online, else off; selection changes only that display
+  status   list displays (read-only), as a table or as JSON with --json
+  --help   show this help
+  --version
+           show the version
+
+"""
+
 // MARK: - SkyLight private API (loaded at run time)
 
 typealias SLSConfigureDisplayEnabledFn = @convention(c) (CGDisplayConfigRef, CGDirectDisplayID, Bool) -> CGError
@@ -30,6 +48,7 @@ func loadSkyLight() -> Bool {
 struct StateEntry: Equatable {
     let id: CGDirectDisplayID
     let name: String?
+    let uuid: String?
 }
 
 struct Display {
@@ -37,6 +56,14 @@ struct Display {
     let name: String
     let builtIn: Bool
     let online: Bool
+    let uuid: String?
+}
+
+func displayUUID(_ id: CGDirectDisplayID) -> String? {
+    guard let uuid = CGDisplayCreateUUIDFromDisplayID(id)?.takeRetainedValue(),
+          let string = CFUUIDCreateString(kCFAllocatorDefault, uuid)
+    else { return nil }
+    return (string as String).uppercased()
 }
 
 struct Snapshot {
@@ -76,7 +103,10 @@ func onlineDisplayNames() -> [CGDirectDisplayID: String] {
 func takeSnapshot() -> Snapshot {
     // Read AppKit only once. Display changes can invalidate NSScreen.screens.
     let names = onlineDisplayNames()
-    return Snapshot(online: Set(onlineIDs()), all: Set(allIDs()), state: readState(), names: names)
+    let online = Set(onlineIDs())
+    let all = Set(allIDs())
+    let state = resolveState(readState(), all: all, online: online)
+    return Snapshot(online: online, all: all, state: state, names: names)
 }
 
 func displayName(_ id: CGDirectDisplayID, snapshot: Snapshot) -> String {
@@ -86,11 +116,15 @@ func displayName(_ id: CGDirectDisplayID, snapshot: Snapshot) -> String {
 }
 
 func makeDisplay(_ id: CGDirectDisplayID, snapshot: Snapshot) -> Display {
-    Display(
+    let online = snapshot.online.contains(id)
+    let liveUUID = displayUUID(id)
+    let savedUUID = snapshot.state.first(where: { $0.id == id })?.uuid
+    return Display(
         id: id,
         name: displayName(id, snapshot: snapshot),
         builtIn: CGDisplayIsBuiltin(id) == 1,
-        online: snapshot.online.contains(id)
+        online: online,
+        uuid: online ? liveUUID : (savedUUID ?? liveUUID)
     )
 }
 
@@ -120,7 +154,15 @@ func mergeState(_ newEntries: [StateEntry], into existing: [StateEntry]) -> [Sta
     var byID: [CGDirectDisplayID: StateEntry] = [:]
     for entry in existing + newEntries {
         if let old = byID[entry.id] {
-            byID[entry.id] = StateEntry(id: entry.id, name: entry.name ?? old.name)
+            if let newUUID = entry.uuid, let oldUUID = old.uuid, newUUID != oldUUID {
+                byID[entry.id] = entry
+            } else {
+                byID[entry.id] = StateEntry(
+                    id: entry.id,
+                    name: entry.name ?? old.name,
+                    uuid: entry.uuid ?? old.uuid
+                )
+            }
         } else {
             byID[entry.id] = entry
         }
@@ -136,7 +178,7 @@ func readState() -> [StateEntry] {
     var entries: [StateEntry] = []
     for item in arr {
         if let number = item as? NSNumber {
-            entries.append(StateEntry(id: CGDirectDisplayID(number.uint32Value), name: nil))
+            entries.append(StateEntry(id: CGDirectDisplayID(number.uint32Value), name: nil, uuid: nil))
             continue
         }
         guard let object = item as? [String: Any], let number = object["id"] as? NSNumber else { continue }
@@ -144,9 +186,42 @@ func readState() -> [StateEntry] {
         if let savedName = object["name"] as? String, !savedName.isEmpty, savedName != "-" {
             name = savedName
         }
-        entries.append(StateEntry(id: CGDirectDisplayID(number.uint32Value), name: name))
+        var uuid: String?
+        if let savedUUID = object["uuid"] as? String {
+            uuid = UUID(uuidString: savedUUID)?.uuidString
+        }
+        entries.append(StateEntry(id: CGDirectDisplayID(number.uint32Value), name: name, uuid: uuid))
     }
     return mergeState(entries, into: [])
+}
+
+func resolveState(_ entries: [StateEntry], all: Set<CGDirectDisplayID>, online: Set<CGDirectDisplayID>) -> [StateEntry] {
+    let currentIDs = all.union(online)
+    var resolved: [StateEntry] = []
+    for entry in entries {
+        guard let uuid = entry.uuid else {
+            resolved.append(entry)
+            continue
+        }
+        let matches = currentIDs.filter {
+            displayUUID($0)?.caseInsensitiveCompare(uuid) == .orderedSame
+        }
+        if matches.contains(entry.id) {
+            resolved.append(entry)
+            continue
+        }
+        if matches.count == 1, let id = matches.first {
+            resolved.append(StateEntry(id: id, name: entry.name, uuid: entry.uuid))
+            continue
+        }
+        if online.contains(entry.id),
+           let liveUUID = displayUUID(entry.id),
+           liveUUID.caseInsensitiveCompare(uuid) != .orderedSame {
+            continue
+        }
+        resolved.append(entry)
+    }
+    return mergeState(resolved, into: [])
 }
 
 func writeState(_ entries: [StateEntry]) -> Bool {
@@ -166,7 +241,9 @@ func writeState(_ entries: [StateEntry]) -> Bool {
         return false
     }
     let objects: [[String: Any]] = entries.sorted { $0.id < $1.id }.map { entry in
-        ["id": entry.id, "name": entry.name ?? "-"]
+        var object: [String: Any] = ["id": entry.id, "name": entry.name ?? "-"]
+        if let uuid = entry.uuid { object["uuid"] = uuid }
+        return object
     }
     guard let data = try? JSONSerialization.data(withJSONObject: objects) else { return false }
     do {
@@ -189,7 +266,7 @@ func printDisplayList(_ displays: [Display], header: String) {
     fputs("\(header)\n", stderr)
     if displays.isEmpty { fputs("  (none)\n", stderr) }
     for display in displays {
-        fputs("  \(display.id)\t\(display.name)\n", stderr)
+        fputs("  \(display.id)\t\(display.name)\t\(display.uuid ?? "-")\n", stderr)
     }
 }
 
@@ -202,6 +279,10 @@ func selectDisplay(_ argument: String, snapshot: Snapshot) -> Display? {
             matches = displays.filter { $0.id == id }
         } else {
             matches = []
+        }
+    } else if UUID(uuidString: argument) != nil {
+        matches = displays.filter {
+            $0.uuid?.caseInsensitiveCompare(argument) == .orderedSame
         }
     } else {
         let exact = displays.filter { $0.name.caseInsensitiveCompare(argument) == .orderedSame }
@@ -221,7 +302,7 @@ func selectDisplay(_ argument: String, snapshot: Snapshot) -> Display? {
         return nil
     }
     if matches.count > 1 {
-        fputs("solo: more than one display matches '\(argument)'; use the ID\n", stderr)
+        fputs("solo: more than one display matches '\(argument)'; use the ID or UUID\n", stderr)
         printDisplayList(matches, header: "matches:")
         return nil
     }
@@ -264,27 +345,55 @@ func waitFor(timeoutMs: Int, condition: () -> Bool) -> Bool {
 // MARK: - Commands
 
 func usage() -> Never {
-    fputs("""
-    usage: solo on [display] [--dry-run]
-           solo off [display] [--dry-run]
-           solo toggle [display] [--dry-run]
-           solo status
-      on       solo mode on: disconnect all external displays, or only the selected one
-      off      solo mode off: reconnect all external displays, or only the selected one
-      toggle   on if an external display is online, else off; selection changes only that display
-      status   list displays (read-only)
-
-    """, stderr)
+    fputs(usageText, stderr)
     exit(2)
 }
 
-func cmdStatus(snapshot: Snapshot) {
-    print("ID\tKind\tState\tMain\tName")
-    for display in allDisplays(snapshot: snapshot) {
-        let kind = display.builtIn ? "built-in" : (CGDisplayIsBuiltin(display.id) == 0 ? "external" : "unknown")
+func displayKind(_ display: Display) -> String {
+    display.builtIn ? "built-in" : (CGDisplayIsBuiltin(display.id) == 0 ? "external" : "unknown")
+}
+
+func displayIsMain(_ display: Display) -> Bool {
+    display.online && CGDisplayIsMain(display.id) != 0
+}
+
+func cmdStatus(snapshot: Snapshot, json: Bool) {
+    let displays = allDisplays(snapshot: snapshot)
+    if json {
+        let objects: [[String: Any]] = displays.map { display in
+            var object: [String: Any] = [
+                "id": display.id,
+                "kind": displayKind(display),
+                "online": display.online,
+                "main": displayIsMain(display)
+            ]
+            if let uuid = display.uuid {
+                object["uuid"] = uuid
+            } else {
+                object["uuid"] = NSNull()
+            }
+            if display.name == "-" {
+                object["name"] = NSNull()
+            } else {
+                object["name"] = display.name
+            }
+            return object
+        }
+        guard let data = try? JSONSerialization.data(
+            withJSONObject: objects,
+            options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        ) else {
+            fputs("solo: cannot encode status as JSON\n", stderr)
+            exit(1)
+        }
+        print(String(decoding: data, as: UTF8.self))
+        return
+    }
+    print("ID\tKind\tState\tMain\tName\tUUID")
+    for display in displays {
         let state = display.online ? "online" : "offline"
-        let main = display.online && CGDisplayIsMain(display.id) != 0 ? "main" : "-"
-        print("\(display.id)\t\(kind)\t\(state)\t\(main)\t\(display.name)")
+        let main = displayIsMain(display) ? "main" : "-"
+        print("\(display.id)\t\(displayKind(display))\t\(state)\t\(main)\t\(display.name)\t\(display.uuid ?? "-")")
     }
 }
 
@@ -308,7 +417,13 @@ func cmdDisconnect(selected: Display?, dryRun: Bool, snapshot: Snapshot) -> Int3
             fputs("solo: the built-in display cannot be selected\n", stderr)
             return 1
         }
-        targets = [Display(id: selected.id, name: displayName(selected.id, snapshot: snapshot), builtIn: false, online: true)]
+        targets = [Display(
+            id: selected.id,
+            name: displayName(selected.id, snapshot: snapshot),
+            builtIn: false,
+            online: true,
+            uuid: selected.uuid
+        )]
     } else {
         targets = Array(online).filter { CGDisplayIsBuiltin($0) == 0 }.sorted().map {
             makeDisplay($0, snapshot: snapshot)
@@ -323,8 +438,10 @@ func cmdDisconnect(selected: Display?, dryRun: Bool, snapshot: Snapshot) -> Int3
         print("dry-run: would write state file: \(statePath)")
         return 0
     }
-    let entries = targets.map { StateEntry(id: $0.id, name: $0.name == "-" ? nil : $0.name) }
-    guard writeState(mergeState(entries, into: readState())) else {
+    let entries = targets.map {
+        StateEntry(id: $0.id, name: $0.name == "-" ? nil : $0.name, uuid: $0.uuid)
+    }
+    guard writeState(mergeState(entries, into: snapshot.state)) else {
         fputs("solo: cannot write state file \(statePath); aborting before any display is disabled\n", stderr)
         return 1
     }
@@ -362,7 +479,13 @@ func cmdReconnect(selected: Display?, dryRun: Bool, snapshot: Snapshot) -> Int32
             print("\(selected.name) (\(selected.id)) is already online.")
             return 0
         }
-        candidates = [Display(id: selected.id, name: displayName(selected.id, snapshot: snapshot), builtIn: false, online: false)]
+        candidates = [Display(
+            id: selected.id,
+            name: displayName(selected.id, snapshot: snapshot),
+            builtIn: false,
+            online: false,
+            uuid: selected.uuid
+        )]
     } else {
         // State file IDs are never filtered by CGDisplayIsBuiltin: a disabled display
         // can become an ID that CoreGraphics does not know (returns -1).
@@ -438,15 +561,28 @@ func cmdReconnect(selected: Display?, dryRun: Bool, snapshot: Snapshot) -> Int32
 // MARK: - Main
 
 let args = Array(CommandLine.arguments.dropFirst())
+if args.contains("--help") || args.contains("-h") {
+    fputs(usageText, stdout)
+    exit(0)
+}
+if args.count == 1 && (args[0] == "--version" || args[0] == "-v") {
+    print(version)
+    exit(0)
+}
 guard !args.isEmpty else { usage() }
 
 let cmd = args[0]
 guard ["off", "on", "toggle", "status"].contains(cmd) else { usage() }
 
 var dryRun = false
+var statusJSON = false
 var displayArgument: String?
 if cmd == "status" {
-    guard args.count == 1 else { usage() }
+    guard args.count <= 2 else { usage() }
+    if args.count == 2 {
+        guard args[1] == "--json" else { usage() }
+        statusJSON = true
+    }
 } else {
     var rest = Array(args.dropFirst())
     if let last = rest.last, last == "--dry-run" {
@@ -471,7 +607,7 @@ if let argument = displayArgument {
 
 switch cmd {
 case "status":
-    cmdStatus(snapshot: snapshot); exit(0)
+    cmdStatus(snapshot: snapshot, json: statusJSON); exit(0)
 case "on":
     exit(cmdDisconnect(selected: selected, dryRun: dryRun, snapshot: snapshot))
 case "off":

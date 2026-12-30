@@ -1,6 +1,6 @@
 {
   "name": "solo-display",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Turn the external display of a MacBook off and on from the command line, without unplugging the cable.",
   "keywords": [
     "macos",
@@ -31,6 +31,6 @@
     "Makefile"
   ],
   "scripts": {
-    "prepack": "make clean && make"
+    "prepack": "make clean && make check-version && make"
   }
 }

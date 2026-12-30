@@ -27,11 +27,14 @@ This copies `solo` to `~/.local/bin/solo`.
     solo on [display] [--dry-run]       Disconnect all external displays, or only one.
     solo off [display] [--dry-run]      Reconnect all external displays, or only one.
     solo toggle [display] [--dry-run]   Toggle all external displays, or only one.
-    solo status                         List displays, including their names.
+    solo status [--json]                List displays, or print JSON.
+    solo --help                         Show the command help.
+    solo --version                      Show the version.
 
-The display argument is an ID from `solo status`, or a full or partial monitor
-name. Name matching ignores case. An argument that contains only digits always
-matches an ID, never a name. The built-in display cannot be selected.
+The display argument is an ID, a UUID, or a full or partial monitor name.
+Name and UUID matching ignore case. An argument that contains only digits
+always matches an ID, never a name. A UUID never falls back to name matching.
+The built-in display cannot be selected.
 
 `solo on 2` turns monitor 2 OFF (solo mode on for that monitor). `solo off 2`
 brings it back. Other examples:
@@ -40,11 +43,29 @@ brings it back. Other examples:
     solo toggle 2     Toggle only monitor 2.
 
 Add `--dry-run` as the last argument to print the plan without changing
-anything. `solo status` takes no other argument.
+anything. `solo status` takes no argument except `--json`.
 
-IDs can change after a restart or a new connection, so a name is better in a
-shortcut. Two monitors of the same model need the ID because their names are
-not unique.
+IDs can change after a restart or a new connection. For two monitors of the
+same model, or in a shortcut, the UUID is the stable choice. Use the UUID from
+`solo status`.
+
+macOS gives no UUID for a disconnected monitor, so `solo` uses the ID and UUID
+that it saved. If the ID changes while the monitor is disconnected,
+`solo off <UUID>` can fail. Then run `solo off` with no argument, which tries
+all disconnected external displays, or unplug and replug the cable.
+
+`solo status --json` prints a JSON array. This example uses invented values:
+
+    [
+      {
+        "id": 2,
+        "kind": "external",
+        "main": false,
+        "name": "Example Monitor",
+        "online": true,
+        "uuid": "12345678-1234-1234-1234-123456789ABC"
+      }
+    ]
 
 ## Recovery
 
