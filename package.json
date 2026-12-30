@@ -1,0 +1,32 @@
+{
+  "name": "solo-display",
+  "version": "0.1.0",
+  "description": "Turn the external display of a MacBook off and on from the command line, without unplugging the cable.",
+  "keywords": [
+    "macos",
+    "display",
+    "monitor",
+    "external-display",
+    "cli",
+    "apple-silicon"
+  ],
+  "license": "MIT",
+  "author": "gimk",
+  "os": [
+    "darwin"
+  ],
+  "cpu": [
+    "arm64"
+  ],
+  "bin": {
+    "solo": "solo"
+  },
+  "files": [
+    "solo",
+    "solo.swift",
+    "Makefile"
+  ],
+  "scripts": {
+    "prepack": "make clean && make"
+  }
+}

@@ -1,5 +1,5 @@
 solo: solo.swift
-	swiftc -O -swift-version 5 solo.swift -o solo
+	swiftc -O -swift-version 5 -target arm64-apple-macosx13.0 solo.swift -o solo
 
 install: solo
 	mkdir -p $(HOME)/.local/bin
