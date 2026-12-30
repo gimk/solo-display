@@ -24,13 +24,27 @@ This copies `solo` to `~/.local/bin/solo`.
 
 ## Commands
 
-    solo on       Solo mode on: use only the built-in display.
-    solo off      Solo mode off: reconnect external displays.
-    solo toggle   On if an external display is online, else off.
-    solo status   List displays: id, kind, online/offline, main.
+    solo on [display] [--dry-run]       Disconnect all external displays, or only one.
+    solo off [display] [--dry-run]      Reconnect all external displays, or only one.
+    solo toggle [display] [--dry-run]   Toggle all external displays, or only one.
+    solo status                         List displays, including their names.
 
-Add `--dry-run` after `on`, `off`, or `toggle` to print the plan without
-changing anything.
+The display argument is an ID from `solo status`, or a full or partial monitor
+name. Name matching ignores case. An argument that contains only digits always
+matches an ID, never a name. The built-in display cannot be selected.
+
+`solo on 2` turns monitor 2 OFF (solo mode on for that monitor). `solo off 2`
+brings it back. Other examples:
+
+    solo on q27       Select a monitor by a partial name.
+    solo toggle 2     Toggle only monitor 2.
+
+Add `--dry-run` as the last argument to print the plan without changing
+anything. `solo status` takes no other argument.
+
+IDs can change after a restart or a new connection, so a name is better in a
+shortcut. Two monitors of the same model need the ID because their names are
+not unique.
 
 ## Recovery
 

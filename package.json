@@ -1,6 +1,6 @@
 {
   "name": "solo-display",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Turn the external display of a MacBook off and on from the command line, without unplugging the cable.",
   "keywords": [
     "macos",
@@ -12,6 +12,10 @@
   ],
   "license": "MIT",
   "author": "gimk",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/gimk/solo-display.git"
+  },
   "os": [
     "darwin"
   ],
